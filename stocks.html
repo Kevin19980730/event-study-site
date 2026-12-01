@@ -18,6 +18,10 @@ tbody tr.pick{cursor:pointer}
 tbody tr.pick:hover td{background:var(--surface-2)}
 tbody tr.sel td{box-shadow:inset 0 1px 0 var(--accent),inset 0 -1px 0 var(--accent)}
 td.stale{color:var(--text-muted)}
+.flag{color:var(--warn, #d9822b);font-weight:700}
+.flagbox{border-left:3px solid var(--warn, #d9822b);padding:4px 8px;margin:6px 0}
+.flag.flag-b{color:#3b82c4}
+.flagbox.flagbox-b{border-left-color:#3b82c4}
 #hist{width:100%;height:300px;display:block}
 .key{display:inline-block;width:18px;height:0;border-top:2px solid;vertical-align:3px;margin-right:5px}
 .key.dash{border-top-style:dashed}
@@ -72,13 +76,25 @@ select.gics{max-width:220px}
       <label class="opt">Sector <select id="sec" class="gics"></select></label>
       <label class="opt">Industry <select id="ind" class="gics"></select></label>
       <label class="opt">Sub-industry <select id="sub" class="gics"></select></label>
+      <label class="opt" title="⚑ orange = forward (BEst) and trailing figure are defined differently; ⚑ blue = same definition, but analysts have persistently over- or under-forecast it">Flags
+        <select id="flg">
+          <option value="">show all</option>
+          <option value="hide">hide all ⚑</option>
+          <option value="hided">hide definition-gap ⚑ only</option>
+          <option value="only">only ⚑ (any)</option>
+          <option value="onlyd">only definition-gap ⚑</option>
+          <option value="onlyb">only forecast-bias ⚑</option>
+        </select></label>
       <input type="search" id="q" placeholder="ticker or name">
       <span class="spacer"></span>
       <button id="csv">Export CSV</button>
     </div>
-    <div class="hint">Every current S&amp;P 1500 member, ranked by market cap, from Bloomberg G 52 (individual
-      fundamental). Each multiple is the share price (or enterprise value) over Bloomberg's blended-forward consensus
-      (BEst) figure, every trading day since 2002. <b>Z-score</b> = (current − mean) ÷ standard deviation over the
+    <div class="hint">Every current S&amp;P 1500 member, ranked by market cap. <b>Forward</b> multiples: share price (or
+      enterprise value) over Bloomberg's blended-forward consensus (BEst, G 52). <b>Trailing</b> multiples: over the
+      trailing-12-month figure (G 57) on Bloomberg's comparable basis (actuals restated the way BEst defines them) for
+      sales, EBITDA, EBIT and EPS where available, else as reported; book value and FCF as reported; at fiscal quarter ends, linearly interpolated by date for the days
+      between two quarters and held at the latest quarter after it. <b>Forward growth</b> = (BEst − trailing 12M) ÷
+      |trailing 12M|, in %. Every trading day since 2002. <b>Z-score</b> = (current − mean) ÷ standard deviation over the
       chosen history; <b>percentile</b> = share of days in that history at or below today's value. Days with a zero
       or negative denominator (losses) are left out; stats need at least ~6 months of values. Red = rich vs its own
       past, teal = cheap. Click a row for its history.</div>
@@ -144,10 +160,12 @@ function fillGics() {
 
 function compute() {
   const metric = $('#metric').value, years = +$('#win').value, top = +$('#top').value,
-        sec = $('#sec').value, ind = $('#ind').value, sub = $('#sub').value, q = $('#q').value.trim().toLowerCase();
+        sec = $('#sec').value, ind = $('#ind').value, sub = $('#sub').value, q = $('#q').value.trim().toLowerCase(),
+        flg = $('#flg').value;
   ROWS = STK.stocks.filter(s => (!top || s.r <= top) && (!sec || s.sec === sec) && (!ind || s.ind === ind) &&
-                                (!sub || s.sub === sub) && (!q || s.t.toLowerCase().includes(q) || s.n.toLowerCase().includes(q)))
-    .map(s => ({s, st: rowStats(s, metric, years)}))
+                                (!sub || s.sub === sub) && (!q || s.t.toLowerCase().includes(q) || s.n.toLowerCase().includes(q)) &&
+                                flagPass(flagOf(s, metric), flg))
+    .map(s => ({s, st: rowStats(s, metric, years), fl: flagOf(s, metric)}))
     .filter(r => r.st);
   render();
 }
@@ -176,7 +194,7 @@ function render() {
     const s = r.s, st = r.st, stale = st.lastDay - st.curDay > 35;
     const gics = esc(`${s.sec} › ${s.ind} › ${s.sub}`);
     return `<tr class="pick${s.f === SEL ? ' sel' : ''}" data-id="${s.f}">
-      <td class="lbl" title="${esc(s.n)}"><b>${esc(s.t)}</b></td>
+      <td class="lbl" title="${esc(r.fl ? flagText(r.fl) : s.n)}"><b>${esc(s.t)}</b>${r.fl ? ` <span class="${flagCls(r.fl)}">⚑</span>` : ''}</td>
       <td class="nm" title="${esc(s.n)}">${esc(s.n)}</td><td>${s.r}</td><td>${capFmt(s.cap)}</td>
       <td class="${stale ? 'stale' : ''}" ${stale ? `title="last value ${isoDay(st.curDay)}"` : ''}>${f1(st.cur)}</td>
       <td style="background:${heat(st.z, 2.5)}"><b>${f2(st.z)}</b></td>
@@ -191,7 +209,12 @@ function render() {
     `<tr><td class="lbl muted" colspan="${COLS.length}">No stocks match.</td></tr>`}</tbody>`;
   const zs = ROWS.map(r => r.st.z).filter(z => z != null);
   const rich = zs.filter(z => z >= 1).length, cheap = zs.filter(z => z <= -1).length;
-  $('#tab-legend').innerHTML = `<span>${ROWS.length} stocks</span><span>z ≥ +1: <b>${rich}</b></span>
+  const nfd = ROWS.filter(r => r.fl && r.fl.kind === 'd').length, nfb = ROWS.filter(r => r.fl && r.fl.kind !== 'd').length;
+  const mid = $('#metric').value;
+  const naNote = /ev_|g_ebit|g_fcf/.test(mid) ? `<span class="muted" title="EV-based multiples and EBITDA / EBIT / FCF growth are not meaningful for banks, insurers and REITs; FCF metrics not for utilities (heavy capex); FCF growth needs a positive trailing FCF">${
+    mid.endsWith('fcf') ? 'n/a: Financials, Real Estate, Utilities' : 'n/a: Financials, Real Estate'}</span>` : '';
+  $('#tab-legend').innerHTML = `<span>${ROWS.length} stocks</span>${naNote}${nfd ? `<span title="hover a flagged ticker for details"><span class="flag">⚑</span> definition gap fwd vs trailing: <b>${nfd}</b></span>` : ''}${
+    nfb ? `<span title="hover a flagged ticker for details"><span class="flag flag-b">⚑</span> persistent forecast bias: <b>${nfb}</b></span>` : ''}<span>z ≥ +1: <b>${rich}</b></span>
     <span>z ≤ −1: <b>${cheap}</b></span><span>median z ${zs.length ? f2(zs.sort((a, b) => a - b)[zs.length >> 1]) : '—'}</span>`;
   document.querySelectorAll('#tab th.sort').forEach(th => th.onclick = () => {
     const k = th.dataset.k;
@@ -206,8 +229,41 @@ function render() {
 }
 
 /* ---------- one stock's daily history, fetched on click; multiples derived from the levels ---------- */
+// multiple = a / b (both > 0); growth (g_*) = (a − b) / |b| in % — forward BEst vs trailing 12M
 const CACHE = {}, MDEF = {pe: ['px', 'eps'], pe_gaap: ['px', 'epsg'], pb: ['px', 'bps'], ev_sales: ['ev', 'sales'],
-                          ev_ebitda: ['ev', 'ebitda'], ev_ebit: ['ev', 'ebit'], ev_fcf: ['ev', 'fcf']};
+                          ev_ebitda: ['ev', 'ebitda'], ev_ebit: ['ev', 'ebit'], ev_fcf: ['ev', 'fcf'],
+                          t_pe: ['px', 'teps'], t_pe_gaap: ['px', 'tepsg'], t_pb: ['px', 'tbps'], t_ev_sales: ['ev', 'tsales'],
+                          t_ev_ebitda: ['ev', 'tebitda'], t_ev_ebit: ['ev', 'tebit'], t_ev_fcf: ['ev', 'tfcf'],
+                          g_sales: ['sales', 'tsales'], g_ebitda: ['ebitda', 'tebitda'], g_ebit: ['ebit', 'tebit'],
+                          g_fcf: ['fcf', 'tfcf'], g_eps: ['eps', 'teps'], g_epsg: ['epsg', 'tepsg'], g_bps: ['bps', 'tbps']};
+const isGrowth = k => k.startsWith('g_');
+/* definition flags (stocks.json s.fl = {level: [median gap, quarters]}): BEst forward vs trailing 12M reported a year
+   later differ persistently (e.g. GOOGL BEst Sales ex-TAC vs gross revenue; adjusted vs GAAP EBIT / EPS), so forward vs
+   trailing comparisons (growth, fwd vs trailing multiple) for that figure are not like for like */
+const FLVL = {eps: 'EPS (adj.)', epsg: 'EPS (GAAP)', bps: 'BPS', sales: 'sales', ebitda: 'EBITDA', ebit: 'EBIT', fcf: 'FCF'};
+const flagLevel = metric => { const d = MDEF[metric]; if (!d) return null; const k = isGrowth(metric) ? d[0] : d[1];
+  return k.startsWith('t') ? k.slice(1) : k; };
+/* s.fl[level] = [median gap, quarters, kind]; kind d = definition gap (trailing still on the reported basis),
+   b = forecast bias (trailing on Bloomberg's comparable = BEst basis, so the gap is analysts persistently missing),
+   ev = FCF forecast bias measured in % of EV (FCF is often near zero, so % of FCF explodes). s.cb = levels whose trailing
+   figure is on the comparable basis. */
+const flagOf = (s, metric) => { const k = flagLevel(metric); const e = s.fl && k && s.fl[k];
+  return e ? {k, gap: e[0], n: e[1], kind: e[2] || 'd'} : null; };
+const flagCls = f => f.kind === 'd' ? 'flag' : 'flag flag-b';
+const flagPass = (f, flg) => !flg || (flg === 'hide' ? !f : flg === 'only' ? !!f : flg === 'hided' ? !(f && f.kind === 'd')
+  : flg === 'onlyd' ? !!(f && f.kind === 'd') : flg === 'onlyb' ? !!(f && f.kind !== 'd') : true);
+const gapTxt = f => f.kind === 'ev' ? `${(Math.abs(f.gap) * 100).toFixed(1)}% of EV` : `${(Math.abs(f.gap) * 100).toFixed(0)}%`;
+const flagText = f => f.kind === 'd'
+  ? `Definition gap: forward (BEst) ${FLVL[f.k] || f.k} has been ${gapTxt(f)} ${f.gap < 0 ? 'below' : 'above'
+    } the trailing 12M reported a year later (median of ${f.n} quarters, last 10 years) and Bloomberg has no comparable-basis actual for it - forward and trailing figures measure different things; growth and fwd-vs-trailing comparisons are not like for like.`
+  : `Forecast bias: forward (BEst) ${FLVL[f.k] || f.k} has been ${gapTxt(f)} ${f.gap < 0 ? 'below' : 'above'
+    } the comparable trailing 12M actually reported a year later (median of ${f.n} quarters, last 10 years). Same definition on both sides - analysts have persistently ${f.gap < 0 ? 'under' : 'over'}-forecast it, so read forward growth with that in mind.`;
+// level shown above the multiple in the trend chart, and the level under it (price / EV, or for growth the trailing base)
+const LVL = {px: 'Price', ev: 'Enterprise value ($m)', eps: 'Forward EPS', epsg: 'Forward GAAP EPS', bps: 'Forward BPS',
+             sales: 'Forward sales ($m)', ebitda: 'Forward EBITDA ($m)', ebit: 'Forward EBIT ($m)', fcf: 'Forward FCF ($m)',
+             teps: 'Trailing 12M EPS (adj.)', tepsg: 'Trailing 12M EPS (GAAP)', tbps: 'Book value / share',
+             tsales: 'Trailing 12M sales ($m)', tebitda: 'Trailing 12M EBITDA ($m)', tebit: 'Trailing 12M EBIT ($m)',
+             tfcf: 'Trailing 12M FCF ($m)'};
 async function load(f) {
   if (CACHE[f]) return CACHE[f];
   const s = await fetch('/api/stock/' + encodeURIComponent(f)).then(r => r.json());
@@ -223,7 +279,9 @@ async function load(f) {
   const m = {};
   for (const [k, [a, b]] of Object.entries(MDEF)) {
     if (!x[a] || !x[b]) continue;
-    m[k] = x[a].map((v, i) => v > 0 && x[b][i] > 0 ? v / x[b][i] : null);
+    m[k] = isGrowth(k)
+      ? x[a].map((v, i) => v != null && x[b][i] != null && (k === 'g_fcf' ? x[b][i] > 0 : x[b][i] !== 0) ? (v - x[b][i]) / Math.abs(x[b][i]) * 100 : null)
+      : x[a].map((v, i) => v > 0 && x[b][i] > 0 ? v / x[b][i] : null);
   }
   return CACHE[f] = {d, m, x};
 }
@@ -263,22 +321,34 @@ async function detail() {
     <h2>${esc(s.n)} <span class="small">${$('#win').selectedOptions[0].textContent}</span></h2>
     <div class="hint" style="margin:2px 0 8px"><b>${esc(s.t)} US Equity</b> · #${s.r} by market cap ($${capFmt(s.cap)}) ·
       ${esc(s.sec)} › ${esc(s.ind)} › ${esc(s.sub)}</div>
+    ${(() => { if (!s.fl) return ''; const E = Object.entries(s.fl).map(([k, [g, n, kind]]) => ({k, g, n, kind: kind || 'd'}));
+      const item = e => `<b>${FLVL[e.k] || e.k}</b> ${e.g > 0 ? '+' : '−'}${e.kind === 'ev' ? (Math.abs(e.g) * 100).toFixed(1) + '% of EV' : (Math.abs(e.g) * 100).toFixed(0) + '%'} (${e.n}q)`;
+      const D = E.filter(e => e.kind === 'd'), B = E.filter(e => e.kind !== 'd');
+      return (D.length ? `<div class="hint flagbox"><span class="flag">⚑</span> <b>Definition gap</b> (median gap between BEst at a quarter
+        end and the trailing 12M reported a year later, last 10 years; no comparable-basis actual available): ${D.map(item).join(', ')}.
+        Forward and trailing figures for these measure different things, so forward growth and forward-vs-trailing comparisons are not
+        like for like; each multiple vs its own history is still valid.</div>` : '') +
+        (B.length ? `<div class="hint flagbox flagbox-b"><span class="flag flag-b">⚑</span> <b>Persistent forecast bias</b> (same
+        definition on both sides: BEst at a quarter end vs the comparable trailing 12M reported a year later, last 10 years):
+        ${B.map(item).join(', ')}. + = analysts forecast too high, − = too low; forward growth for these has been systematically off.</div>` : ''); })()}
+    ${s.cb && s.cb.length ? `<div class="hint">Trailing ${s.cb.map(k => FLVL[k] || k).join(', ')} on Bloomberg's comparable (BEst) basis, so forward vs trailing is like for like.</div>` : ''}
     ${h.x.px ? `
-    <h2 style="margin-top:10px">${{pe: 'Forward EPS, price &amp; ', pb: 'Book value, price &amp; ', pe_gaap: 'GAAP EPS, price &amp; ',
-      ev_sales: 'Sales, EV &amp; ', ev_ebitda: 'EBITDA, EV &amp; ', ev_ebit: 'EBIT, EV &amp; ', ev_fcf: 'FCF, EV &amp; '}[metric] || 'Price &amp; '}${
+    <h2 style="margin-top:10px">${MDEF[metric] ? `${esc(LVL[MDEF[metric][isGrowth(metric) ? 0 : 1]])}, ${
+      esc(LVL[MDEF[metric][isGrowth(metric) ? 1 : 0]])} &amp; ` : ''}${
       $('#metric').selectedOptions[0].textContent} <span class="small">${$('#win').selectedOptions[0].textContent}</span></h2>
     <div class="legend" id="trend-chg"></div>
     <div id="trend"></div>
-    <div class="hint">Follows the Metric picker and the History window. Forward EPS / sales / EBITDA / EBIT / FCF = Bloomberg
-      BEst, blended next-12-month consensus; GAAP EPS = price ÷ GAAP P/E; book value / share = price ÷ P/B. EV and the EV
-      fundamentals are in USD millions. Mean and σ lines on the multiple are over the chosen history window.
+    <div class="hint">Follows the Metric picker and the History window. Forward figures = Bloomberg BEst, blended
+      next-12-month consensus (G 52). Trailing 12M figures = Bloomberg G 57, reported at fiscal quarter ends and linearly
+      interpolated by date between quarters. EV and the EV fundamentals are in USD millions. Mean and σ lines on the
+      multiple are over the chosen history window.
       ▼ / ▲ mark major cycle peaks / troughs (a turn of at least 20%, 12% for the fundamental).</div>` : ''}
     ${st ? '' : `<div class="muted">No ${$('#metric').selectedOptions[0].textContent} statistics (losses, no estimate, or under ~6 months).</div>`}
     <div class="hint" style="margin-top:12px">Click a metric to chart it.</div>
     <div class="scroll" style="margin-top:4px;max-width:760px"><table id="mtab">
       <thead><tr class="hdr"><th class="lbl">Metric</th><th>Current</th><th>Mean</th><th>Z</th><th>Pctile</th></tr></thead>
       <tbody>${rows.map(({m, st}) => `<tr class="pick${m.id === metric ? ' sel' : ''}" data-m="${m.id}" title="Chart ${m.label}">
-        <td class="lbl">${m.label}</td><td>${f1(st.cur)}</td><td>${f1(st.mean)}</td>
+        <td class="lbl">${m.label}${flagOf(s, m.id) ? ' <span class="' + flagCls(flagOf(s, m.id)) + '" title="' + esc(flagText(flagOf(s, m.id))) + '">⚑</span>' : ''}</td><td>${f1(st.cur)}</td><td>${f1(st.mean)}</td>
         <td style="background:${heat(st.z, 2.5)}">${f2(st.z)}</td>
         <td style="background:${heat(st.pct == null ? null : st.pct - .5, .5)}">${st.pct == null ? '' : (st.pct * 100).toFixed(0) + '%'}</td></tr>`).join('')}
       </tbody></table></div>
@@ -304,18 +374,12 @@ function drawTrend(sid, years) {
   if (idx.length < 2) { box.innerHTML = '<div class="muted">Not enough history in this window.</div>'; return; }
   const M = $('#metric').value, mv = h.m[M] || [], px = h.x.px;
   const mlbl = (VAL.metrics.find(x => x.id === M) || {}).label || M;
-  const implied = () => px.map((p, i) => p != null && mv[i] > 0 ? p / mv[i] : null);   // price ÷ multiple
-  const EVF = {ev_sales: ['sales', 'Forward sales'], ev_ebitda: ['ebitda', 'Forward EBITDA'], ev_ebit: ['ebit', 'Forward EBIT'],
-               ev_fcf: ['fcf', 'Forward FCF']};
-  const evm = EVF[M] && h.x.ev ? EVF[M] : null;
-  const fund = M === 'pe' && h.x.eps ? {lbl: 'Forward EPS', v: h.x.eps}
-             : M === 'pb' ? {lbl: 'Book value / share', v: implied()}
-             : M === 'pe_gaap' ? {lbl: 'GAAP EPS', v: implied()}
-             : evm && h.x[evm[0]] ? {lbl: evm[1] + ' ($m)', v: h.x[evm[0]]} : null;
+  // multiples: the fundamental (denominator), then price / EV (numerator); growth: forward figure, then the trailing base
+  const [na, nb] = MDEF[M] || ['px', null], gro = isGrowth(M);
+  const upper = gro ? na : nb, base = gro ? nb : na;
   const panels = [
-    ...(fund ? [{k: 'fund', lbl: fund.lbl, v: fund.v, col: 'var(--pos)', log: true, swing: .12, H: 250}] : []),
-    evm ? {k: 'px', lbl: 'Enterprise value ($m)', v: h.x.ev, col: 'var(--accent)', log: true, swing: .20, H: 250}
-        : {k: 'px', lbl: 'Price', v: px, col: 'var(--accent)', log: true, swing: .20, H: 250},
+    ...(upper && h.x[upper] ? [{k: 'fund', lbl: LVL[upper], v: h.x[upper], col: 'var(--pos)', log: true, swing: .12, H: 250}] : []),
+    ...(base && h.x[base] ? [{k: 'px', lbl: LVL[base], v: h.x[base], col: 'var(--accent)', log: true, swing: gro ? .12 : .20, H: 250}] : []),
     {k: 'mult', lbl: mlbl, v: mv, col: 'var(--neg)', swing: .20, H: 320},
   ];
   const st = stats(sid, M, years);
@@ -597,9 +661,10 @@ function drawHist(sid, metric, years) {
 }
 
 function save() {
-  try { localStorage.setItem('stocks.state', JSON.stringify({m: $('#metric').value, w: $('#win').value, top: $('#top').value,
+  try { localStorage.setItem('stocks.state', JSON.stringify({m: $('#metric').value, w: $('#win').value, top: $('#top').value, flg: $('#flg').value,
         sec: $('#sec').value, ind: $('#ind').value, sub: $('#sub').value, sel: SEL})); } catch (e) {}
 }
+$('#flg').onchange = () => { save(); compute(); };
 ['#metric', '#win', '#top'].forEach(id => $(id).onchange = () => {
   if (id === '#metric') YR = {lo: null, hi: null};   // other metric = other scale
   save(); compute(); if (id !== '#top') detail();
@@ -609,11 +674,12 @@ $('#q').oninput = compute;
 $('#csv').onclick = () => {
   const q = v => v == null ? '' : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v;
   let out = ['ticker', 'name', 'rank', 'mkt_cap_bn', 'sector', 'industry', 'sub_industry', 'metric', 'history', 'current',
-             'current_date', 'mean', 'sd', 'z', 'percentile', 'min', 'max', 'days'].join(',') + '\n';
+             'current_date', 'mean', 'sd', 'z', 'percentile', 'min', 'max', 'days', 'flag_gap', 'flag_type'].join(',') + '\n';
   for (const r of ROWS) {
     const s = r.s, st = r.st;
     out += [s.t, s.n, s.r, s.cap, s.sec, s.ind, s.sub, $('#metric').value, $('#win').selectedOptions[0].textContent, st.cur,
-      isoDay(st.curDay), st.mean, st.sd, st.z, st.pct, st.min, st.max, st.n].map(q).join(',') + '\n';
+      isoDay(st.curDay), st.mean, st.sd, st.z, st.pct, st.min, st.max, st.n, r.fl ? r.fl.gap : '',
+      r.fl ? {d: 'definition_gap', b: 'forecast_bias', ev: 'forecast_bias_pct_of_ev'}[r.fl.kind] : ''].map(q).join(',') + '\n';
   }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([out], {type: 'text/csv'}));
@@ -627,12 +693,19 @@ addEventListener('resize', () => { clearTimeout(rzTimer); rzTimer = setTimeout((
   if (STK.error) { $('#tab').innerHTML = `<tr><td class="err">${STK.error}</td></tr>`; $('#p-data').textContent = 'no stock data'; return; }
   STK.metrics = STK.metrics.filter(m => STK.stocks.some(s => s.s[m.id]));
   VAL = {metrics: STK.metrics};                  // drawTrend reads metric labels from VAL
-  $('#metric').innerHTML = STK.metrics.map(m => `<option value="${m.id}">${m.label}</option>`).join('');
+  const GRP = [['fwd', 'Forward multiple (BEst, next 12M)'], ['trail', 'Trailing multiple (last 12M)'],
+               ['growth', 'Forward growth (BEst vs trailing 12M)']];
+  const opt = m => `<option value="${m.id}">${m.label}</option>`;
+  $('#metric').innerHTML = GRP.map(([g, lbl]) => {
+    const ms = STK.metrics.filter(m => (m.grp || 'fwd') === g);
+    return ms.length ? `<optgroup label="${lbl}">${ms.map(opt).join('')}</optgroup>` : '';
+  }).join('');
   let st = {};
   try { st = JSON.parse(localStorage.getItem('stocks.state') || '{}'); } catch (e) {}
   if (st.m && STK.metrics.some(m => m.id === st.m)) $('#metric').value = st.m;
   if (st.w != null) $('#win').value = st.w;
   if (st.top != null) $('#top').value = st.top;
+  if (st.flg != null) $('#flg').value = st.flg;
   fillGics();
   for (const k of ['sec', 'ind', 'sub']) if (st[k]) { $('#' + k).value = st[k]; fillGics(); }
   SEL = st.sel && STK.stocks.some(s => s.f === st.sel) ? st.sel : (STK.stocks[0] || {}).f;
