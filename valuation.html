@@ -120,6 +120,7 @@ function idxFamily(s) {
 }
 const idxTitle = s => `${s.ticker || ''} — ${idxFamily(s)}${s.grp === 'sub_industry' && s.industry ? ` (industry: ${s.industry})` : ''}`;
 let YR = {lo: null, hi: null};          // manual chart Y range; null = auto
+let YT = {lo: null, hi: null};          // manual Y range of the trend chart's multiple (P/E ...) panel
 const f1 = v => v == null ? '' : v.toFixed(1);
 const f2 = v => v == null ? '' : v.toFixed(2);
 
@@ -219,7 +220,7 @@ function render() {
     render();
   });
   document.querySelectorAll('#tab tr.pick').forEach(tr => tr.onclick = () => {
-    if (tr.dataset.id !== SEL) YR = {lo: null, hi: null};
+    if (tr.dataset.id !== SEL) YR = YT = {lo: null, hi: null};
     SEL = tr.dataset.id; save(); render(); detail();
   });
 }
@@ -253,6 +254,12 @@ function detail() {
       ev_sales: 'Sales, EV &amp; ', ev_ebitda: 'EBITDA, EV &amp; ', ev_ebit: 'EBIT, EV &amp; '}[metric] || 'Price &amp; '}${
       $('#metric').selectedOptions[0].textContent} <span class="small">${$('#win').selectedOptions[0].textContent}</span></h2>
     <div class="legend" id="trend-chg"></div>
+    <div class="cond" style="margin:4px 0 6px;gap:6px">
+      <label class="opt">${$('#metric').selectedOptions[0].textContent} Y axis <input type="number" id="tymin" step="any" placeholder="auto" style="width:72px"></label>
+      <label class="opt">to <input type="number" id="tymax" step="any" placeholder="auto" style="width:72px"></label>
+      <button id="tysig" title="mean ± 3 standard deviations">±3σ</button>
+      <button id="tyauto">Auto</button>
+    </div>
     <svg id="trend" style="width:100%;height:480px;display:block"></svg>
     <div class="hint">Follows the Metric picker. Forward EPS = Bloomberg BEst EPS, blended next-12-month consensus;
       book value / share = price ÷ P/B. EV multiples show forward sales / EBITDA / EBIT (BEst, blended 12M) and
@@ -279,6 +286,21 @@ function detail() {
     if (!s3 || !s3.sd) return;
     $('#ymin').value = +(s3.mean - 3 * s3.sd).toFixed(2); $('#ymax').value = +(s3.mean + 3 * s3.sd).toFixed(2); yin();
   };
+  if ($('#tymin')) {
+    const tyin = () => {
+      const a = $('#tymin').value.trim(), b = $('#tymax').value.trim();
+      YT = {lo: a === '' ? null : +a, hi: b === '' ? null : +b};
+      drawTrend(SEL, +$('#win').value);
+    };
+    $('#tymin').value = YT.lo ?? ''; $('#tymax').value = YT.hi ?? '';
+    $('#tymin').oninput = $('#tymax').oninput = tyin;
+    $('#tyauto').onclick = () => { $('#tymin').value = $('#tymax').value = ''; tyin(); };
+    $('#tysig').onclick = () => {
+      const s3 = stats(SEL, $('#metric').value, +$('#win').value);
+      if (!s3 || !s3.sd) return;
+      $('#tymin').value = +(s3.mean - 3 * s3.sd).toFixed(2); $('#tymax').value = +(s3.mean + 3 * s3.sd).toFixed(2); tyin();
+    };
+  }
   drawHist(SEL, metric, years);
   drawTrend(SEL, years);
 }
@@ -384,9 +406,14 @@ function drawTrend(sid, years) {
       Y = v => top + ph - (L(v) - llo) / (lhi - llo) * ph;
     } else {
       const pad = (hi - lo) * .06 || Math.abs(hi) * .05 || 1; lo -= pad; hi += pad;
+      if (p.k === 'mult') {                      // manual range from the multiple's Y-axis boxes; ignored if inverted
+        const mlo = Number.isFinite(YT.lo) ? YT.lo : lo, mhi = Number.isFinite(YT.hi) ? YT.hi : hi;
+        if (mhi > mlo) { lo = mlo; hi = mhi; }
+      }
       Y = v => top + ph - (v - lo) / (hi - lo) * ph;
     }
-    p.Y = Y;
+    p.Y = Y; p.top = top;
+    const inY = v => { const y = Y(v); return y >= top - .5 && y <= top + ph + .5; };
     let path = '', pen = false;
     for (const i of idx) { const v = p.v[i]; if (v == null) { pen = false; continue; }
       path += (pen ? 'L' : 'M') + X(h.d[i]).toFixed(1) + ' ' + Y(v).toFixed(1); pen = true; }
@@ -394,7 +421,8 @@ function drawTrend(sid, years) {
       <text x="${m.l - 6}" y="${(Y(v) + 3.5).toFixed(1)}" text-anchor="end" font-size="10" fill="var(--text-muted)">${fmt(v)}</text>`).join('');
     if (!log && lo < 0 && hi > 0) html += `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(0).toFixed(1)}" y2="${Y(0).toFixed(1)}" stroke="var(--text-secondary)" stroke-dasharray="3 3"/>`;
     html += `<text x="${m.l + 6}" y="${top + 12}" font-size="11" font-weight="600" fill="${p.col}">${p.lbl}${p.log ? `<tspan font-weight="400" fill="var(--text-muted)"> · ${log ? 'log' : 'linear (values ≤ 0)'}</tspan>` : ''}</text>
-      <path d="${path}" fill="none" stroke="${p.col}" stroke-width="1.5" stroke-linejoin="round"/>
+      <clipPath id="tclip${j}"><rect x="${m.l}" y="${top}" width="${iw}" height="${ph}"/></clipPath>
+      <path d="${path}" fill="none" stroke="${p.col}" stroke-width="1.5" stroke-linejoin="round" clip-path="url(#tclip${j})"/>
       <circle class="tdot" data-j="${j}" r="3" fill="${p.col}" style="display:none"/>`;
     // label the major cycle peaks (▼, above the point) and troughs (▲, below), without overlaps:
     // each label tries rows moving away from its point, then the other side; the panel title and
@@ -402,6 +430,7 @@ function drawTrend(sid, years) {
     const taken = [{x0: m.l, x1: m.l + 10 + 6.2 * (p.lbl.length + (p.log ? 6 : 0)), y0: top, y1: top + 14}];
     const hit = r => taken.some(t => r.x0 < t.x1 && r.x1 > t.x0 && r.y0 < t.y1 && r.y1 > t.y0);
     for (const q of pivots(p.v, p.swing)) {
+      if (!inY(p.v[q.i])) continue;              // pivot outside a manual Y range
       const cx = X(h.d[q.i]), cy = Y(p.v[q.i]);
       const txt = `${q.top ? '▼' : '▲'} ${fmt(+p.v[q.i].toPrecision(4))} ${monYr(h.d[q.i])}`, w = txt.length * 5.5;
       const x0r = Math.min(Math.max(cx - w / 2, m.l), W - m.r - w);
@@ -446,7 +475,7 @@ function drawTrend(sid, years) {
     const cx = X(h.d[i]).toFixed(1);
     cross.style.display = ''; cross.setAttribute('x1', cx); cross.setAttribute('x2', cx);
     dots.forEach(c => { const p = panels[+c.dataset.j], v = p.v[i];
-      if (v == null || !p.Y) { c.style.display = 'none'; return; }
+      if (v == null || !p.Y || Math.abs(p.Y(v) - (p.top + ph / 2)) > ph / 2 + .5) { c.style.display = 'none'; return; }
       c.style.display = ''; c.setAttribute('cx', cx); c.setAttribute('cy', p.Y(v).toFixed(1)); });
     tip.style.display = 'block';
     tip.innerHTML = `<b>${isoDay(h.d[i])}</b>` + panels.map(p => `<br>${p.lbl}: ${p.v[i] == null ? '—' : fmt(p.v[i])}`).join('');
@@ -525,7 +554,7 @@ function save() {
         g: $('#grp').value, sel: SEL})); } catch (e) {}
 }
 ['#metric', '#win', '#grp'].forEach(id => $(id).onchange = () => {
-  if (id === '#metric') YR = {lo: null, hi: null};   // other metric = other scale
+  if (id === '#metric') YR = YT = {lo: null, hi: null};   // other metric = other scale
   save(); compute(); detail();
 });
 $('#q').oninput = compute;
