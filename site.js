@@ -555,7 +555,7 @@ function eventPaths(rows, s, pre, post) {
   if (rows.length > PATH_MAX_EVENTS) return null;
   const offsets = [];
   for (let k = -pre; k <= post; k++) offsets.push(k);
-  const events = rows.map(r => ({date: iso(r.day), path: offsets.map(k => {
+  const events = rows.map(r => ({date: iso(r.day), level: s.v[r.pos], path: offsets.map(k => {
     const i = r.pos + k;
     return i >= 0 && i < s.v.length ? s.v[i] / s.v[r.pos] - 1 : null;
   })}));
@@ -704,7 +704,7 @@ function study(payload) {
     days = table.map(r => r.day);
   }
   const toRec = r => {
-    const rec = {date: iso(r.day), level: Number(r.level.toFixed(2)), provisional: r.provisional};
+    const rec = {date: iso(r.day), level: Number(r.level.toFixed(6)), provisional: r.provisional};
     for (const c of cols) rec[c] = finite(r[c]) ? r[c] : null;
     return rec;
   };

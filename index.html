@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="app.css?v=7c4f10a138">
 <script src="cards.js?v=67b98b55ee"></script>
 <script src="conds.js?v=e490a7860b"></script>
-<script src="site.js?v=804633a4e0"></script>
+<script src="site.js?v=5bed636331"></script>
 <style>#btn-update{display:none}</style>
 </head>
 <body>
@@ -214,6 +214,31 @@ $('#csv').onclick = async () => {
 /* ---------- render ---------- */
 function render(j) {
   const cols = j.cols;
+  /* level mode: each return becomes the change in index level (points). Forward: P0*r;
+     trailing / YTD / 52W high (r = P0/Pk - 1): P0 - Pk = P0*r/(1+r). Stats are re-taken
+     over those differences; the all-history baseline has no level analogue, so it drops out. */
+  const LV = EVR.mode === 'diff';
+  const lvOf = (e, c) => {
+    const r = e[c];
+    if (r == null || e.level == null) return null;
+    return c.startsWith('Next') ? r * e.level : e.level * r / (1 + r);
+  };
+  const V = (e, c) => e == null ? null : LV ? lvOf(e, c) : e[c];
+  const lmax = Math.max(0, ...j.events.map(e => Math.abs(e.level || 0)));
+  const ldp = lmax >= 1000 ? 1 : lmax >= 10 ? 2 : lmax >= 1 ? 3 : 4;
+  const fv = v => v == null ? '' : !LV ? pct(v)
+    : (v >= 0 ? '+' : '−') + Math.abs(v).toLocaleString(undefined, {
+        minimumFractionDigits: Math.max(ldp, Math.abs(v) < 10 ? 2 : 0), maximumFractionDigits: Math.max(ldp, Math.abs(v) < 10 ? 2 : 0)});
+  const LS = {};
+  if (LV) for (const c of cols) {
+    const xs = j.events.map(e => lvOf(e, c)).filter(v => v != null && Number.isFinite(v)), n = xs.length;
+    if (!n) { LS[c] = {n: 0}; continue; }
+    const srt = [...xs].sort((a, b) => a - b), avg = xs.reduce((a, b) => a + b, 0) / n;
+    LS[c] = {n, avg, min: srt[0], max: srt[n - 1], win: j.stats[c]?.win,
+      median: n % 2 ? srt[(n - 1) / 2] : (srt[n / 2 - 1] + srt[n / 2]) / 2,
+      sd: n > 1 ? Math.sqrt(xs.reduce((a, b) => a + (b - avg) ** 2, 0) / (n - 1)) : null};
+  }
+  const ST = LV ? LS : j.stats;
   /* "52W high" is a state reading at the event date, not a return, so it gets
      its own header band rather than sitting under "trailing return" */
   const state = cols.filter(c => !c.startsWith('Last') && !c.startsWith('Next') && c !== 'YTD');
@@ -232,19 +257,19 @@ function render(j) {
   const scale = {};
   for (const c of cols) {
     let m = 0;
-    for (const e of j.events) if (e[c] != null) m = Math.max(m, Math.abs(e[c]));
+    for (const e of j.events) { const v = V(e, c); if (v != null) m = Math.max(m, Math.abs(v)); }
     scale[c] = m || 0.01;
   }
 
   const th = c => `<th class="${cls(c)}">${c.replace('Last ', '').replace('Next ', '')}</th>`;
   const cellsFor = (fn) => cols.map(fn).join('');
   const cell = (v, c, sc) =>
-    `<td class="${cls(c)}" style="background:${heat(v, sc[c])}">${pct(v)}</td>`;
+    `<td class="${cls(c)}" style="background:${heat(v, sc[c])}">${fv(v)}</td>`;
 
   const dataRow = (e, cls, label) =>
     `<tr class="${cls || ''}"><td class="date">${label || e.date}` +
     `${e.provisional ? '<span class="prov" title="includes estimated data">●</span>' : ''}</td>` +
-    cols.map(c => cell(e[c], c, scale)).join('') + '</tr>';
+    cols.map(c => cell(V(e, c), c, scale)).join('') + '</tr>';
 
   let rows = events.map(e => dataRow(e)).join('');
   if (!events.length)
@@ -261,7 +286,7 @@ function render(j) {
   const statRow = (label, key, cls, sc) =>
     `<tr class="${cls}"><td class="date">${label}</td>` +
     cols.map(c => {
-      const v = (cls.includes('base') ? j.baseline : j.stats)[c]?.[key];
+      const v = (cls.includes('base') ? j.baseline : ST)[c]?.[key];
       return key === 'n'
         ? `<td class="${GAPS.has(c) ? 'gap' : ''}">${v ?? ''}</td>`
         : cell(v, c, sc);
@@ -277,8 +302,8 @@ function render(j) {
     }).join('') + '</tr>';
 
   const sdFmt = c => {
-    const v = j.stats[c]?.sd;
-    return [v == null ? '' : (v * 100).toFixed(1) + '%', ''];
+    const v = ST[c]?.sd;
+    return [v == null ? '' : LV ? fv(v).replace(/^[+−]/, '') : (v * 100).toFixed(1) + '%', ''];
   };
   const indepFmt = c => {
     const v = j.independent?.[c], n = j.stats[c]?.n;
@@ -296,8 +321,8 @@ function render(j) {
   for (const c of cols) {
     let m = 0;
     for (const k of ['avg', 'median', 'min', 'max']) {
-      const v = j.stats[c]?.[k]; if (v != null) m = Math.max(m, Math.abs(v));
-      const b = j.baseline[c]?.[k]; if (b != null) m = Math.max(m, Math.abs(b));
+      const v = ST[c]?.[k]; if (v != null) m = Math.max(m, Math.abs(v));
+      const b = LV ? null : j.baseline[c]?.[k]; if (b != null) m = Math.max(m, Math.abs(b));
     }
     sscale[c] = m || 0.01; wscale[c] = 0.5;
   }
@@ -331,13 +356,14 @@ function render(j) {
         <label class="opt" title="Trading days drawn before and after each event (day 0 = event close = 0%)">
           <span class="muted">before</span> ${pathPick('pre')}
           <span class="muted">after</span> ${pathPick('post')}</label>
+        <label class="opt"><span class="muted">show</span> ${pathMode()}</label>
       </div>
       <svg id="paths"></svg>
       <div class="legend">
         <span><span class="sw" style="background:var(--accent)"></span>average of all events</span>
         <span><span class="sw" style="background:var(--pos)"></span>ended the window up</span>
         <span><span class="sw" style="background:var(--neg)"></span>ended down</span>
-        <span>day 0 = event-date close = 0%; one point per trading day; x axis in trading days from the event (21 = 1M, 126 = 6M, 252 = 12M, 378 = 18M). Hover a line for its values.</span>
+        <span>day 0 = event-date close (= 0% or 0 points of level change); one point per trading day; x axis in trading days from the event (21 = 1M, 126 = 6M, 252 = 12M, 378 = 18M). Hover a line for its values.</span>
       </div>
     </div>` : j.n_events ? `<div class="card hint">The daily path chart is drawn for up to 100 events
       (this study has ${j.n_events}) &mdash; narrow it with Top X or Min gap.</div>` : ''}
@@ -347,7 +373,10 @@ function render(j) {
     ${j.breadth ? breadthCard(j.breadth, j.events.map(e => e.date)) : ''}
 
     <div class="card">
-      <h2>Event returns</h2>
+      <div class="path-head">
+        <h2>Event returns</h2>
+        <label class="opt"><span class="muted">show</span> ${evrMode()}</label>
+      </div>
       ${ranked ? `<div class="hint" style="margin:0 0 8px">Ranked by ${REQ.top_dir} ${rankLabel(RK)}
         (outlined): the ${j.n_events} most extreme of ${j.n_matched} matching events${REQ.min_gap
         ? `, no two within ${REQ.min_gap} trading days (Min gap)` : ''}. Every
@@ -359,8 +388,8 @@ function render(j) {
         <thead>
           <tr class="grp"><th class="date"></th>
             ${state.length ? `<th colspan="${state.length}">At event date</th>` : ''}
-            <th colspan="${past.length}" class="gap">Return to event date (trailing)</th>
-            <th colspan="${fwd.length}" class="gap">Forward return from event date</th></tr>
+            <th colspan="${past.length}" class="gap">${LV ? 'Level change to event date (trailing, points)' : 'Return to event date (trailing)'}</th>
+            <th colspan="${fwd.length}" class="gap">${LV ? 'Forward level change from event date (points)' : 'Forward return from event date'}</th></tr>
           <tr class="hdr"><th class="date">Date</th>${cols.map(th).join('')}</tr>
         </thead>
         <tbody>${rows}</tbody>
@@ -378,15 +407,16 @@ function render(j) {
             'Two-sided placebo p-value')}
           ${plainRow('p — median', pFmt('median'), 'sigrow', 'Two-sided placebo p-value')}
           ${plainRow('p — win rate', pFmt('win'), 'sigrow', 'Two-sided placebo p-value')}
-          ${statRow('All-history average', 'avg', 'base sep', sscale)}
+          ${LV ? '' : `${statRow('All-history average', 'avg', 'base sep', sscale)}
           ${statRow('All-history median', 'median', 'base', sscale)}
-          ${winRow('All-history win rate', 'base')}
+          ${winRow('All-history win rate', 'base')}`}
         </tfoot>
       </table></div>
       <div class="legend">
         <span><span class="ramp"></span> negative → 0 → positive (each column scaled to its own range)</span>
         <span><span class="prov">●</span> includes estimated (proxy-bridged) data</span>
         <span><span class="tag">now</span> latest date — reference only, excluded from every statistic below</span>
+        ${LV ? `<span>level change = index points (52W high: points below the high); p-values still test the % returns; all-history rows hidden (a point change in 1950 and today aren't comparable)</span>` : ''}
       </div>
       <div class="hint">
         <b>p-values</b> come from a placebo test: the whole run of event dates is slid
@@ -403,11 +433,21 @@ function render(j) {
     </div>`;
 
   drawChart(j);
+  document.querySelectorAll('.evr-mode').forEach(s => s.onchange = () => {
+    EVR.mode = s.value;
+    try { localStorage.setItem('eventstudy.evrmode', s.value); } catch (e) {}
+    const y = scrollY; render(LAST); scrollTo(0, y);
+  });
   document.querySelectorAll('.br-pick').forEach(s => s.onchange = () => { BR[s.dataset.k] = s.value; run(); });
   document.querySelectorAll('.bp-pick').forEach(s => s.onchange = () => { BP[s.dataset.k] = +s.value; run(); });
   drawBreadthPaths(j.breadth_paths);
   if (j.paths) {
     document.querySelectorAll('.path-pick').forEach(s => s.onchange = () => { PATH[s.dataset.k] = +s.value; run(); });
+    document.querySelectorAll('.path-mode').forEach(s => s.onchange = () => {
+      PATH.mode = s.value;
+      try { localStorage.setItem('eventstudy.pathmode', s.value); } catch (e) {}
+      if (LAST?.paths) drawPaths(LAST.paths);
+    });
     drawPaths(j.paths);
   }
 }
@@ -576,7 +616,16 @@ function drawBreadthPaths(P) {
 
 /* path chart window, in trading days on the table's horizon convention; the pickers
    sit on the chart card, which is re-rendered every run, so the choice lives here */
-const PATH = {pre: 10, post: 21};
+const PATH = {pre: 10, post: 21, mode: 'pct'};
+const EVR = {mode: 'pct'};
+try { if (localStorage.getItem('eventstudy.evrmode') === 'diff') EVR.mode = 'diff'; } catch (e) {}
+const evrMode = () => `<select class="evr-mode" title="% return, or the change in index level (points)">
+  <option value="pct"${EVR.mode === 'pct' ? ' selected' : ''}>% return</option>
+  <option value="diff"${EVR.mode === 'diff' ? ' selected' : ''}>level change</option></select>`;
+try { if (localStorage.getItem('eventstudy.pathmode') === 'diff') PATH.mode = 'diff'; } catch (e) {}
+const pathMode = () => `<select class="path-mode" title="% change from the event-day close, or the change in index level (points)">
+  <option value="pct"${PATH.mode === 'pct' ? ' selected' : ''}>% change</option>
+  <option value="diff"${PATH.mode === 'diff' ? ' selected' : ''}>level change</option></select>`;
 const PATH_OPTS = {
   pre: [[0, 'none'], [5, '1W'], [10, '2W'], [21, '1M'], [63, '3M'], [126, '6M'], [252, '12M']],
   post: [[5, '1W'], [10, '2W'], [21, '1M'], [63, '3M'], [126, '6M'], [252, '12M'], [378, '18M']],
@@ -585,7 +634,17 @@ const pathPick = k => `<select class="path-pick" data-k="${k}">${PATH_OPTS[k].ma
   `<option value="${v}"${v === PATH[k] ? ' selected' : ''}>${l}</option>`).join('')}</select>`;
 
 /* ---------- chart: each event's daily path, rebased so the event close is 0% ---------- */
-function drawPaths(P) {
+function drawPaths(P0) {
+  /* level mode: close(k) - close(0) = pct * close(0); the average is re-taken over those differences */
+  const DIFF = PATH.mode === 'diff' && P0.events.every(e => e.level != null);
+  const P = !DIFF ? P0 : (() => {
+    const events = P0.events.map(e => ({...e, path: e.path.map(v => v === null ? null : v * e.level)}));
+    const avg = P0.offsets.map((_, j) => {
+      const xs = events.map(e => e.path[j]).filter(x => x !== null);
+      return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null;
+    });
+    return {offsets: P0.offsets, events, avg};
+  })();
   const svg = $('#paths'), off = P.offsets;
   const W = svg.clientWidth || 900, H = 380, m = {t: 12, r: 70, b: 24, l: 52};
   const iw = W - m.l - m.r, ih = H - m.t - m.b;
@@ -625,15 +684,21 @@ function drawPaths(P) {
   if (over > 0) ends.forEach(e => { e.ly -= over; });
 
   const col = v => v >= 0 ? 'var(--pos)' : 'var(--neg)';
-  const pct = v => (v >= 0 ? '+' : '') + (v * 100).toFixed(Math.abs(v) < 0.1 ? 2 : 1) + '%';
+  const ldp = Math.max(0, Math.min(4, 1 - Math.floor(Math.log10(Math.max(Math.abs(lo), Math.abs(hi)) || 1))));
+  const pct = DIFF
+    ? v => (v >= 0 ? '+' : '−') + Math.abs(v).toLocaleString(undefined, {minimumFractionDigits: ldp, maximumFractionDigits: ldp})
+    : v => (v >= 0 ? '+' : '') + (v * 100).toFixed(Math.abs(v) < 0.1 ? 2 : 1) + '%';
+  const sdp = Math.max(0, -Math.floor(Math.log10(step) + 1e-9));
   const dp = step * 100 < 1 ? 1 : 0;
+  const ytl = DIFF ? v => v.toLocaleString(undefined, {minimumFractionDigits: sdp, maximumFractionDigits: sdp})
+                   : v => (v * 100).toFixed(dp) + '%';
   svg.style.height = H + 'px';
   svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
   svg.innerHTML =
     yt.map(v => `<line x1="${m.l}" x2="${W - m.r}" y1="${Y(v).toFixed(1)}" y2="${Y(v).toFixed(1)}"
         stroke="${v === 0 ? 'var(--border-strong)' : 'var(--border)'}" stroke-width="1"${v === 0 ? ' stroke-dasharray="4 3"' : ''}/>
       <text x="${m.l - 7}" y="${(Y(v) + 3.5).toFixed(1)}" text-anchor="end" font-size="10"
-        fill="var(--text-muted)">${(v * 100).toFixed(dp)}%</text>`).join('') +
+        fill="var(--text-muted)">${ytl(v)}</text>`).join('') +
     xt.map(k => `<text x="${X(k).toFixed(1)}" y="${H - 6}" text-anchor="middle" font-size="10"
         fill="var(--text-muted)">${xlbl(k)}</text>`).join('') +
     `<line x1="${X(0).toFixed(1)}" x2="${X(0).toFixed(1)}" y1="${m.t}" y2="${m.t + ih}"
@@ -672,7 +737,9 @@ function drawPaths(P) {
     cross.style.display = ''; cross.setAttribute('x1', X(off[j])); cross.setAttribute('x2', X(off[j]));
     tip.style.display = 'block';
     tip.innerHTML = `<b>day ${off[j] > 0 ? '+' : ''}${off[j]}</b><br>` +
-      (best !== null ? `${P.events[best].date}: ${pct(P.events[best].path[j])}<br>` : '') +
+      (best !== null ? `${P.events[best].date}: ${pct(P.events[best].path[j])}` +
+        (DIFF ? ` <span class="muted">(${P.events[best].level.toLocaleString(undefined, {maximumFractionDigits: 2})} → ` +
+          `${(P.events[best].level + P.events[best].path[j]).toLocaleString(undefined, {maximumFractionDigits: 2})})</span>` : '') + '<br>' : '') +
       (P.avg[j] !== null ? `average: ${pct(P.avg[j])}` : '');
     tip.style.left = Math.min(ev.clientX + 14, innerWidth - 170) + 'px';
     tip.style.top = (ev.clientY - 10) + 'px';
