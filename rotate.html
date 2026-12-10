@@ -23,7 +23,7 @@ tr.secrow td.name{background:var(--surface-2);text-transform:uppercase;
   font-size:11px;letter-spacing:.04em}
 .sub{font-size:11px;color:var(--text-muted);display:block;font-weight:400}
 </style>
-<script src="site.js?v=5bed636331"></script>
+<script src="site.js?v=2dc2c70821"></script>
 <style>#btn-update{display:none}</style>
 </head>
 <body>
@@ -401,6 +401,7 @@ document.querySelectorAll('[data-period]').forEach(b => b.onclick = () => {
   runPeriod();
 });
 const NO_HEAT = new Set(['Volatility']);
+const GAP_COLS = new Set(['First 3M', 'After 3M']);
 
 function renderPeriod() {
   const j = PLAST;
@@ -427,7 +428,7 @@ function renderPeriod() {
       <td class="name" title="${r.ticker || ''}">${r.name}${subLabel(r) ?
         `<span class="sub">${subLabel(r)}</span>` : ''}</td>
       <td class="muted">${r.from}</td><td class="muted">${r.to}</td>
-      ${cols.map(c => `<td class="${c === 'First 3M' ? 'gap' : ''}${c === PSORT ? ' sortcol' : ''}" style="background:${
+      ${cols.map(c => `<td class="${GAP_COLS.has(c) ? 'gap' : ''}${c === PSORT ? ' sortcol' : ''}" style="background:${
         NO_HEAT.has(c) ? '' : heat(r.stats[c], scale[c])}">${pct(r.stats[c])}</td>`).join('')}
     </tr>`).join('');
   const nIn = g => j.rows.filter(r => r.grp === g).length;
@@ -448,7 +449,7 @@ function renderPeriod() {
         no close within 7 days of one of the dates (started later or stopped earlier).</div>` : ''}
       <div class="scroll"><table>
         <thead><tr class="hdr"><th class="rank">#</th><th class="name">Series</th>
-          <th>From</th><th>To</th>${cols.map(c => `<th class="${c === 'First 3M' ? 'gap' : ''}">${c}</th>`).join('')}</tr></thead>
+          <th>From</th><th>To</th>${cols.map(c => `<th class="${GAP_COLS.has(c) ? 'gap' : ''}">${c}</th>`).join('')}</tr></thead>
         <tbody>${body || `<tr><td colspan="99" class="muted">No series cover this period.</td></tr>`}</tbody>
       </table></div>
       <div class="legend">
@@ -456,6 +457,7 @@ function renderPeriod() {
         <span>Volatility = annualised sd of daily returns</span>
         <span>vs S&amp;P 500 = return minus S&amp;P 500 price return</span>
         <span>First 3M / 6M / 12M = return from the From close over 63 / 126 / 252 sessions (can run past To) — blank if not enough history yet</span>
+        <span>After 3M / 6M / 12M = return from the To close over the next 63 / 126 / 252 sessions — what happened once the period ended (blank if not enough history yet)</span>
       </div>
     </div>`;
   $('#out').querySelectorAll('[data-tab]').forEach(b =>
