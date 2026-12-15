@@ -493,30 +493,43 @@ function breadthSnapshot(days, u, measure) {
 }
 
 /* ------------------------------------------------------------- detection */
+/* drawdown-type conditions re-arm only after a new high (low): one episode = one event */
+const EPISODE = {
+  dd_alltime: [['<=', '<'], m => m >= 0],
+  dd_52w_high: [['<=', '<'], m => m >= 0],
+  up_52w_low: [['>=', '>'], m => m <= 0],
+};
 function findEvents(conds, minGap, mode, start, end) {
   if (!conds.length) return [];
-  let baseD = null, combined = null;
+  let baseD = null, combined = null, rearm = null;
   for (const c of conds) {
     const s = condSeries(c), m = s.m;
     if (!m.length) return [];
     const val = PCT(c.metric) ? c.value / 100 : c.value;
     const mask = new Uint8Array(m.length);
     for (let i = 0; i < m.length; i++) mask[i] = (!Number.isNaN(m[i]) && applyOp(m[i], c.op, val)) ? 1 : 0;
-    if (baseD === null) { baseD = s.d; combined = mask; continue; }
+    const ep = EPISODE[c.metric], reset = ep && ep[0].includes(c.op) ? new Uint8Array(m.length) : null;
+    if (reset) for (let i = 0; i < m.length; i++) reset[i] = !Number.isNaN(m[i]) && ep[1](m[i]) ? 1 : 0;
+    if (baseD === null) { baseD = s.d; combined = mask; if (reset) rearm = reset; continue; }
+    if (reset && !rearm) rearm = new Uint8Array(baseD.length);
     for (let i = 0; i < baseD.length; i++) {            // reindex(method='ffill').fillna(False)
-      if (!combined[i]) continue;
       const j = upperBound(s.d, baseD[i]) - 1;
+      if (reset && j >= 0 && reset[j]) rearm[i] = 1;
+      if (!combined[i]) continue;
       combined[i] = j >= 0 ? mask[j] : 0;
     }
   }
   const lo = start ? toDay(start) : -Infinity, hi = end ? toDay(end) : Infinity;
-  const days = [], arr = [];
-  for (let i = 0; i < baseD.length; i++) if (baseD[i] >= lo && baseD[i] <= hi) { days.push(baseD[i]); arr.push(combined[i]); }
+  const days = [], arr = [], seen = []; let cnt = 0;
+  for (let i = 0; i < baseD.length; i++) if (baseD[i] >= lo && baseD[i] <= hi) {
+    days.push(baseD[i]); arr.push(combined[i]); if (rearm && rearm[i]) cnt++; seen.push(cnt);
+  }
   if (!days.length) return [];
   if (mode === 'every_day') return days.filter((_, i) => arr[i]);
   const kept = []; let last = -1e9;
   for (let i = 0; i < arr.length; i++) {
-    if (arr[i] && !(i > 0 && arr[i - 1]) && i - last >= minGap) { kept.push(days[i]); last = i; }
+    if (arr[i] && !(i > 0 && arr[i - 1]) && i - last >= minGap &&
+        !(rearm && kept.length && seen[i] === seen[last])) { kept.push(days[i]); last = i; }
   }
   return kept;
 }

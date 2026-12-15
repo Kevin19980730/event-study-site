@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="app.css?v=7c4f10a138">
 <script src="cards.js?v=67b98b55ee"></script>
 <script src="conds.js?v=e490a7860b"></script>
-<script src="site.js?v=2dc2c70821"></script>
+<script src="site.js?v=df90ff608d"></script>
 <style>#btn-update{display:none}</style>
 </head>
 <body>
@@ -856,8 +856,9 @@ $('#btn-update').onclick = async () => {
   $('#hint').textContent =
     'Percentages are entered as numbers: −20 means 20% below the 52-week high; up/down streaks are counted in days, and the "& down ≥ %" box next to them ' +
     'adds a minimum total move over the run (e.g. 5 down days, down 5% or more). ' +
-    'Multiple conditions are combined with AND. "Min gap" suppresses re-triggers within N trading days ' +
-    'so one drawdown episode counts once.';
+    'Multiple conditions are combined with AND. "Min gap" suppresses re-triggers within N trading days. ' +
+    'Drawdown criteria (from all-time / 52W high, or up from 52W low) count each episode once: after an event ' +
+    'the trigger re-arms only when the series makes a new high (low).';
   await status();
   run();
 })();
